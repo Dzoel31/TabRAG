@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.2.0 (2026-11-28)
+
+### Features
+
+- Add configurable LLM endpoints
+  ([`5411fe3`](https://github.com/Dzoel31/TabRAG/commit/5411fe3a2f701d0742774304aac4dddf0b02eb38))
+
+
 ## v1.1.1 (2026-11-28)
 
 ### Bug Fixes

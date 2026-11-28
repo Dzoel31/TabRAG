@@ -76,9 +76,11 @@ class ElasticSearchClient:
             index = self.index
 
         if self.client.indices.exists(index=index):
-            self.client.indices.delete(index=index)
             if self.verbose:
-                logger.info(f"🗑️  Deleted existing index: {index}")
+                logger.info(
+                    f"Index already exists; preserving existing documents: {index}"
+                )
+            return
 
         if mapping:
             self.client.indices.create(index=index, mappings={"properties": mapping})
@@ -261,7 +263,11 @@ class ElasticSearchClient:
         return responses
 
     def bulk_index(
-        self, data: list | DataFrame, index: Optional[str] = None, refresh: bool = True
+        self,
+        data: list | DataFrame,
+        index: Optional[str] = None,
+        refresh: bool = True,
+        create_index: bool = True,
     ):
         """
         Bulk index documents in Elasticsearch.
@@ -299,6 +305,14 @@ class ElasticSearchClient:
                         ),  # Use 'id' key or generate one
                         "_source": doc,
                     }
+
+        if (
+            create_index
+            and isinstance(data, DataFrame)
+            and not self.client.indices.exists(index=index)
+        ):
+            mapping = self.elastic_mapping(data, int(data["vector_size"].iloc[0]))
+            self.client.indices.create(index=index, mappings=mapping["mappings"])
 
         start_time = time.time()
         response = helpers.bulk(

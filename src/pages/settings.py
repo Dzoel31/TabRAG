@@ -1,4 +1,12 @@
 import streamlit as st
+from src.utils.llm import check_connection
+from src.utils.settings_store import (
+    DEFAULT_SETTINGS,
+    current_settings,
+    initialize_session_state,
+    reset_settings,
+    save_settings,
+)
 
 # --- Page Config ---
 st.set_page_config(
@@ -8,34 +16,7 @@ st.set_page_config(
 )
 
 # --- Session State Initialization ---
-DEFAULTS = {
-    "embedding_model": None,
-    "provider": "ollama",
-    "llm_model": None,
-    "temperature": 0.0,
-    "prefix": None,
-    # Deprecated: use vector store config below
-    "database": None,
-    # Vector store configuration
-    "vector_backend": None,  # elasticsearch | milvus | qdrant
-    "es_host": "https://localhost:9200",
-    "milvus_host": "127.0.0.1",
-    "milvus_port": "19530",
-    "qdrant_host": "127.0.0.1",
-    "qdrant_port": "6333",
-    "collection_name": "rag_faq",
-    "connection_type": "local",  # local | remote
-    "local_path_db": None,
-    "chunk_strategy": "page",
-    "chunk_size": 0,
-    "chunk_overlap": 0,
-    "top_docs": 3,
-    "API_KEY": None,
-}
-
-for key, value in DEFAULTS.items():
-    if key not in st.session_state:
-        st.session_state[key] = value
+initialize_session_state(st.session_state)
 
 # --- UI: Title & Description ---
 st.title("Settings")
@@ -67,7 +48,14 @@ with col1:
     st.session_state.llm_model = st.text_input(
         "LLM Model",
         value=st.session_state.llm_model or "",
-        placeholder="e.g. llama3.2:latest",
+        placeholder="e.g. qwen2.5-7b-instruct",
+        help="Model identifier served by the endpoint.",
+    )
+    st.session_state.llm_base_url = st.text_input(
+        "OpenAI-compatible Base URL",
+        value=st.session_state.llm_base_url,
+        placeholder="http://localhost:8080/v1",
+        help="For llama.cpp, enter its OpenAI-compatible URL, usually ending in /v1.",
     )
     st.session_state.temperature = st.slider(
         "Temperature",
@@ -85,16 +73,6 @@ with col1:
     )
 
 with col2:
-    provider_options = ["ollama", "openai", "gemini"]
-    try:
-        provider_index = provider_options.index(st.session_state.provider)
-    except Exception:
-        provider_index = 0
-    st.session_state.provider = st.selectbox(
-        "Provider",
-        options=provider_options,
-        index=provider_index,
-    )
     st.session_state.chunk_strategy = st.selectbox(
         "Chunk Strategy",
         options=["page", "hybrid"],
@@ -252,17 +230,32 @@ with vs_cols[0]:
                 value=st.session_state.collection_name,
             )
 
-# Provider API key (not needed for Ollama)
-needs_key = st.session_state.provider in {"openai", "gemini"}
-st.session_state.API_KEY = st.text_input(
-    "API Key",
-    type="password",
-    value=st.session_state.API_KEY or "",
-    help=("Enter your API key for the selected provider. Not required for Ollama."),
-    disabled=not needs_key,
+st.caption(
+    "API keys are read from TABRAG_API_KEY in the environment or Streamlit secrets. "
+    "They are never written to the local settings file."
 )
 
-submitted = st.button("Save Settings", help="Click to save the settings.")
+if st.button("Test LLM Connection"):
+    try:
+        response = check_connection(
+            st.session_state.llm_base_url,
+            st.session_state.llm_model,
+            float(st.session_state.temperature),
+        )
+        st.success(f"Endpoint responded: {response[:160]}")
+    except Exception as exc:
+        st.error(f"Could not reach the configured LLM endpoint: {exc}")
+
+save_col, reset_col = st.columns(2)
+submitted = save_col.button("Save Settings", help="Save non-secret settings locally.")
+reset_requested = reset_col.button("Reset Local Settings")
+
+if reset_requested:
+    reset_settings()
+    for key, value in DEFAULT_SETTINGS.items():
+        st.session_state[key] = value
+    st.rerun()
+
 if submitted:
     has_error = False
 
@@ -291,6 +284,7 @@ if submitted:
                 st.session_state.milvus_uri = uri
 
     if not has_error:
+        save_settings(current_settings(st.session_state))
         st.toast("Settings saved successfully!", icon=":material/done_outline:")
     else:
         st.error("Please fix the errors above.")

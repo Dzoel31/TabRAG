@@ -1,19 +1,32 @@
-from sentence_transformers import SentenceTransformer
+from langchain_core.embeddings import Embeddings
 from typing import Any, List, Optional
-import torch
 import logging
+import streamlit as st
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-class EmbeddingModel:
+def load_sentence_transformer(model_name: str, **kwargs):
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(model_name, **kwargs)
+
+
+def default_device() -> str:
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+class EmbeddingModel(Embeddings):
     def __init__(
         self,
         model_name: Optional[str] = None,
         prompt: Optional[dict] = None,
         device: Optional[str] = None,
         default_prompt: str = "retrieval",
+        prefix: Optional[str] = None,
     ):
         """
         Initializes the embedding model with an English-focused model and prompts.
@@ -27,15 +40,16 @@ class EmbeddingModel:
             "retrieval": "Retrieve semantically similar text: ",
             "clustering": "Identify topics or themes based on the text: ",
         }
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = device or default_device()
         self.default_prompt = default_prompt
+        self.prefix = prefix
         logger.info(
             (
                 f"Initializing SentenceTransformer with model '{self.model_name}' "
                 f"on device '{self.device}'"
             )
         )
-        self.model = SentenceTransformer(
+        self.model = load_sentence_transformer(
             self.model_name,
             device=self.device,
             prompts=self.prompt,
@@ -59,6 +73,8 @@ class EmbeddingModel:
             List[List[float]]: A list of embeddings, where each embedding is a list of
                 floats.
         """
+        if isinstance(texts, str):
+            texts = [texts]
         logger.info(f"Generating embeddings for {len(texts)} texts")
         prefixes = prefix.split(",") if prefix else []
 
@@ -72,6 +88,12 @@ class EmbeddingModel:
             texts, convert_to_tensor=False, show_progress_bar=True
         ).tolist()
 
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self.embed(texts, prefix=self.prefix, type="document")
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed(text, prefix=self.prefix, type="query")[0]
+
     @property
     def embedding_size(self) -> int | None:
         """
@@ -81,6 +103,11 @@ class EmbeddingModel:
             int: The size of the embedding vector.
         """
         return self.model.get_sentence_embedding_dimension()
+
+
+@st.cache_resource
+def get_embedding_model(model_name: str, prefix: str = "") -> EmbeddingModel:
+    return EmbeddingModel(model_name=model_name, prefix=prefix)
 
 
 def main():

@@ -1,5 +1,4 @@
 import logging
-import time
 from typing import Optional, Dict
 from contextlib import suppress
 import threading
@@ -7,7 +6,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http.models import Distance, VectorParams, PointStruct
 from pandas import DataFrame
 
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid5
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -47,8 +46,15 @@ class QdrantClientWrapper:
             client = self._make_client()
             try:
                 if client.collection_exists(collection_name):
-                    client.delete_collection(collection_name=collection_name)
-                    logger.info(f"Collection dropped: {collection_name}")
+                    info = client.get_collection(collection_name)
+                    existing_size = info.config.params.vectors.size
+                    if existing_size != vector_size:
+                        raise ValueError(
+                            f"Collection vector size is {existing_size}; "
+                            f"requested {vector_size}. "
+                            "Rebuild into a new collection."
+                        )
+                    return
                 client.create_collection(
                     collection_name=collection_name,
                     vectors_config=VectorParams(
@@ -56,6 +62,16 @@ class QdrantClientWrapper:
                     ),
                 )
                 logger.info(f"Collection created: {collection_name}")
+            finally:
+                with suppress(Exception):
+                    client.close()
+
+    def delete_collection(self, collection_name: str):
+        with _lock:
+            client = self._make_client()
+            try:
+                if client.collection_exists(collection_name):
+                    client.delete_collection(collection_name=collection_name)
             finally:
                 with suppress(Exception):
                     client.close()
@@ -71,20 +87,32 @@ class QdrantClientWrapper:
                     "total_pages": row["total_pages"],
                     "page_number": row["page_number"],
                 }
+                if "embedding_model" in row:
+                    payload["embedding_model"] = row["embedding_model"]
+                    payload["vector_size"] = int(row["vector_size"])
                 if "chunk_number" in row:
                     payload["chunk_number"] = row["chunk_number"]
                 docs.append(
                     PointStruct(
-                        id=str(uuid4()),
+                        id=str(
+                            uuid5(
+                                NAMESPACE_URL,
+                                f"{row['document_id']}:{row['page_number']}",
+                            )
+                        ),
                         vector=row["embedding"],
                         payload=payload,
                     )
                 )
-                time.sleep(0.5)
         else:
             docs.append(
                 PointStruct(
-                    id=str(uuid4()),
+                    id=str(
+                        uuid5(
+                            NAMESPACE_URL,
+                            f"{document['document_id']}:{document['page_number']}",
+                        )
+                    ),
                     vector=document["embedding"],
                     payload={
                         "text": document["text"],

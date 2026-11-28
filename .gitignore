@@ -178,3 +178,4 @@ pyrightconfig.json
 *.pub
 *.crt
 src/data/
+.streamlit/secrets.toml

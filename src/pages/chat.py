@@ -1,111 +1,143 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
 import streamlit as st
 from langchain_core.prompts import PromptTemplate
-from langchain_ollama.llms import OllamaLLM
-import re
 
-from src.utils.embedding import EmbeddingModel
+from src.utils.embedding import EmbeddingModel, get_embedding_model
 from src.utils.elastic import ElasticSearchClient
+from src.utils.index_metadata import get_metadata, validate_metadata
+from src.utils.llm import stream_chat
 from src.utils.milvus import MilvusClient
 from src.utils.qdrant import QdrantClientWrapper
+from src.utils.settings_store import current_settings, initialize_session_state
 
-st.set_page_config(
-    page_title="Chat with Knowledge Base",
-    page_icon="💬",
-)
+logger = logging.getLogger(__name__)
 
-if "message_history" not in st.session_state:
-    st.session_state["message_history"] = []
-
+st.set_page_config(page_title="Chat with Knowledge Base", page_icon="💬")
+initialize_session_state(st.session_state)
 st.title("Chat with Knowledge Base")
 
-user_input = st.chat_input("Ask a question about the knowledge base:")
+for message in st.session_state.get("message_history", []):
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
 
-if user_input:
-    st.session_state["message_history"].append({"role": "user", "content": user_input})
-    st.chat_message("user").markdown(user_input)
 
-    embedding_model = EmbeddingModel(model_name=st.session_state.embedding_model)
-    embedding = embedding_model.embed(
-        user_input, type="query", prefix=st.session_state.prefix
-    )
+def retrieve_context(
+    settings: dict[str, object],
+    query_vector: list[float],
+    embedding_model: EmbeddingModel,
+) -> list[str]:
+    backend = settings.get("vector_backend")
+    top_k = int(settings.get("top_docs") or 3)
+    collection = str(settings.get("collection_name", ""))
 
-    template = """
-    Jawab pertanyaan berikut berdasarkan konteks yang diberikan. Jika konteks mengandung tabel, pahami isi tabel sebelum menjawab.
-    Jika jawaban tidak ditemukan dalam konteks, jawab: "Saya tidak memiliki informasi terkait."
+    if backend == "elasticsearch":
+        client = ElasticSearchClient(host=str(settings["es_host"]), index=collection)
+        response = client.search(query_embedding=query_vector, size=top_k)
+        hits = response.get("hits", {}).get("hits", [])
+        return [
+            str(
+                hit.get("_source", {}).get(
+                    "text", hit.get("_source", {}).get("Content", "")
+                )
+            )
+            for hit in hits
+        ]
 
-    Konteks:
-    {context}
+    if backend == "qdrant":
+        if settings.get("connection_type") == "remote":
+            client = QdrantClientWrapper(
+                url=f"http://{settings['qdrant_host']}:{settings['qdrant_port']}"
+            )
+        else:
+            path = Path(str(settings["local_path_db"]))
+            if not path.is_absolute():
+                path = Path(__file__).resolve().parents[2] / path
+            client = QdrantClientWrapper(path=str(path))
+        points = client.search(collection, query_vector, top_k)
+        return [str(point.payload.get("text", "")) for point in points]
 
-    Pertanyaan:
-    {question}
+    if backend == "milvus":
+        client = MilvusClient(
+            collection_name=collection,
+            embedding=embedding_model,
+            connection_mode=str(settings["connection_type"]),
+            uri=str(settings["milvus_uri"]),
+            host=str(settings["milvus_host"]),
+            port=str(settings["milvus_port"]),
+        )
+        documents = client.search_by_vector(query_vector, top_k)
+        return [doc.page_content for doc in documents]
 
-    /no_think
-    """  # noqa: E501
+    raise ValueError(f"Unsupported vector backend: {backend}")
+
+
+def format_prompt(context: list[str], question: str) -> str:
+    template = """Jawab dalam Bahasa Indonesia berdasarkan konteks yang diberikan.
+Jika konteks mengandung tabel, pahami isinya sebelum menjawab.
+Jika jawaban tidak ada, jawab: "Saya tidak memiliki informasi terkait."
+
+Konteks:
+{context}
+
+Pertanyaan:
+{question}"""
     prompt = PromptTemplate.from_template(template)
-    contexts = None
+    return prompt.format(context="\n\n".join(context), question=question)
 
-    match st.session_state.vector_backend:
-        case "elasticsearch":
-            search_client = ElasticSearchClient(
-                index=st.session_state.es_index, verbose=True
-            )
-            retrieved_ctx = search_client.search(
-                query_embedding=embedding,
-                size=3,
-            )
 
-            if (
-                retrieved_ctx
-                and "hits" in retrieved_ctx
-                and retrieved_ctx["hits"]["hits"]
-            ):
-                contexts = [
-                    hit["_source"]["Content"] for hit in retrieved_ctx["hits"]["hits"]
-                ]
-                context_text = "\n\n".join(contexts)
-        case "milvus":
-            search_client = MilvusClient(
-                collection_name=st.session_state.milvus_collection,
-                connection_mode=st.session_state.milvus_connection,
-            )
+question = st.chat_input("Ask a question about the knowledge base")
+if question:
+    settings = current_settings(st.session_state)
+    if not str(settings.get("llm_model", "")).strip():
+        st.error("Set the LLM model name in Settings first.")
+        st.stop()
 
-            retrieved_ctx = search_client.retriever(st.session_state.top_docs)
+    user_message = {"role": "user", "content": question}
+    st.session_state.setdefault("message_history", []).append(user_message)
+    with st.chat_message("user"):
+        st.markdown(question)
 
-        case "qdrant":
-            query_client = QdrantClientWrapper(path=st.session_state.local_path_db)
-            retrieved_ctx = query_client.search(
-                collection_name=st.session_state.collection_name,
-                query=embedding,
-                top_k=st.session_state.top_docs,
-            )
+    try:
+        embedding_model = get_embedding_model(
+            str(settings["embedding_model"]),
+            str(settings.get("prefix") or ""),
+        )
+        vector_size = embedding_model.embedding_size
+        if vector_size is None:
+            raise ValueError("The selected embedding model returned no vector size.")
+        validate_metadata(
+            get_metadata(settings), str(settings["embedding_model"]), int(vector_size)
+        )
+        query_vector = embedding_model.embed(
+            question,
+            prefix=str(settings.get("prefix") or ""),
+            type="query",
+        )[0]
+        contexts = retrieve_context(settings, query_vector, embedding_model)
+        prompt = format_prompt(contexts, question)
 
-            contexts = [ctx.payload["text"] for ctx in retrieved_ctx]
-
-    context_text = "\n\n".join(contexts)
-    prompt = prompt.partial(context=context_text, question=user_input).format()
-
-    llm = OllamaLLM(
-        model="qwen3:4b-q4_K_M",
-        temperature=0.0,
-    )
-
-    with st.chat_message("assistant"):
-        with st.spinner("Generating response..."):
-            # Streaming response
-            response_placeholder = st.empty()
-            full_response = ""
-            for chunk in llm.stream(prompt):
-                # Remove <think>...</think> tags
-                # any leading/trailing whitespace from the chunk if present
-                full_response += chunk
-            match = re.sub(r"<think>.*?</think>", "", full_response, flags=re.DOTALL)
-            response_placeholder.markdown(full_response)
-            st.session_state["message_history"].append(
-                {"role": "assistant", "content": full_response}
-            )
-# else:
-#     response_text = "Tidak ada konteks yang ditemukan untuk pertanyaan ini."
-#     st.session_state["message_history"].append(
-#         {"role": "assistant", "content": response_text}
-#     )
-#     st.chat_message("assistant").markdown(response_text)
+        with st.chat_message("assistant"):
+            with st.spinner("Generating response..."):
+                response_area = st.empty()
+                response_text = ""
+                stream = stream_chat(
+                    str(settings["llm_base_url"]),
+                    str(settings["llm_model"]),
+                    prompt,
+                    float(settings["temperature"]),
+                )
+                for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    response_text += chunk.choices[0].delta.content or ""
+                    response_area.markdown(response_text)
+        st.session_state.message_history.append(
+            {"role": "assistant", "content": response_text}
+        )
+    except Exception as exc:
+        logger.exception("Chat request failed")
+        st.error(f"Could not answer this question: {exc}")

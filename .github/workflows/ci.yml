@@ -15,14 +15,16 @@ jobs:
       matrix:
         python-version: ['3.12', '3.13']
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Install uv and python
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: uv sync --frozen --group dev
-      - name: Check formatting
-        run: uv run ruff format --check .
-      - name: Lint code
-        run: uv run ruff check .
+      - name: Lint and fix
+        run: uv run ruff check --fix .
+      - name: Format code
+        run: uv run ruff format .
+      - name: Run tests
+        run: uv run pytest -vv

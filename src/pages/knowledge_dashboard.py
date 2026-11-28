@@ -1,269 +1,245 @@
-import streamlit as st
-import pandas as pd
+from __future__ import annotations
+
+import json
+import logging
 import os
 from pathlib import Path
-import json
+import re
 from uuid import uuid4
-import logging
 
-from src.utils.parsing import DocumentParser
-from src.utils.embedding import EmbeddingModel
+import pandas as pd
+import streamlit as st
+from langchain_core.documents import Document
+
+from src.utils.embedding import EmbeddingModel, get_embedding_model
 from src.utils.elastic import ElasticSearchClient
+from src.utils.index_metadata import set_metadata
 from src.utils.milvus import MilvusClient
+from src.utils.parsing import DocumentParser
 from src.utils.qdrant import QdrantClientWrapper
+from src.utils.settings_store import (
+    current_settings,
+    initialize_session_state,
+    save_settings,
+)
 
-from langchain.schema import Document
-
-BASE_DIR = Path(__file__).parent.parent.parent
-temp_dir_pdf = BASE_DIR / "src" / "data" / "pdf"
-temp_dir_json = BASE_DIR / "src" / "data" / "json"
+BASE_DIR = Path(__file__).resolve().parents[2]
+PDF_DIR = BASE_DIR / "src" / "data" / "pdf"
+JSON_DIR = BASE_DIR / "src" / "data" / "json"
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-st.set_page_config(
-    page_title="Knowledge Dashboard",
-    page_icon="📚",
-)
-
-if "pdf_uploader_key" not in st.session_state:
-    st.session_state["pdf_uploader_key"] = str(uuid4())
-if "embedding_size" not in st.session_state:
-    st.session_state["embedding_size"] = 0
+st.set_page_config(page_title="Knowledge Dashboard", page_icon="📚")
+initialize_session_state(st.session_state)
+st.session_state.setdefault("pdf_uploader_key", str(uuid4()))
+if rebuild_message := st.session_state.pop("_index_rebuild_message", None):
+    st.success(rebuild_message)
 
 
-def toast_upload_success():
-    st.toast(
-        "File uploaded successfully!",
-        icon=":material/done_outline:",
-    )
+def read_parsed_document(path: Path) -> tuple[dict, pd.DataFrame]:
+    with path.open("r", encoding="utf-8") as document_file:
+        data = json.load(document_file)
+    pages = data.get("content", [])
+    if not pages:
+        raise ValueError(f"No parsed pages were found in {path.name}.")
+    metadata_keys = ["document_id", "document_name", "parse_time", "total_pages"]
+    metadata = {key: data.get(key) for key in metadata_keys}
+    frame = pd.DataFrame(pages)
+    for key, value in metadata.items():
+        frame[key] = value
+    return data, frame
 
 
+def qdrant_client(settings: dict[str, object]) -> QdrantClientWrapper:
+    if settings.get("connection_type") == "remote":
+        return QdrantClientWrapper(
+            url=f"http://{settings['qdrant_host']}:{settings['qdrant_port']}"
+        )
+    path = Path(str(settings.get("local_path_db")))
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return QdrantClientWrapper(path=str(path))
+
+
+def index_document_frame(
+    frame: pd.DataFrame,
+    settings: dict[str, object],
+    embedding_model: EmbeddingModel,
+) -> None:
+    backend = settings.get("vector_backend")
+    if backend == "elasticsearch":
+        client = ElasticSearchClient(
+            host=str(settings["es_host"]),
+            index=str(settings["collection_name"]),
+        )
+        client.bulk_index(frame, refresh=True)
+        return
+
+    if backend == "qdrant":
+        client = qdrant_client(settings)
+        client.create_collection(
+            collection_name=str(settings["collection_name"]),
+            vector_size=embedding_model.embedding_size,
+        )
+        client.add_document(str(settings["collection_name"]), frame)
+        return
+
+    if backend == "milvus":
+        documents = [
+            Document(
+                page_content=row["text"],
+                metadata={
+                    "document_id": row["document_id"],
+                    "document_name": row["document_name"],
+                    "total_pages": int(row["total_pages"]),
+                    "page_number": int(row["page_number"]),
+                    "embedding_model": row["embedding_model"],
+                    "vector_size": int(row["vector_size"]),
+                },
+            )
+            for _, row in frame.iterrows()
+        ]
+        MilvusClient(
+            collection_name=str(settings["collection_name"]),
+            documents=documents,
+            vectors=frame["embedding"].tolist(),
+            embedding=embedding_model,
+            connection_mode=str(settings["connection_type"]),
+            uri=str(settings["milvus_uri"]),
+            host=str(settings["milvus_host"]),
+            port=str(settings["milvus_port"]),
+            drop_old=False,
+        )
+        return
+
+    raise ValueError(f"Unsupported vector backend: {backend}")
+
+
+st.title("Knowledge Dashboard")
 uploaded_documents = st.file_uploader(
     "Upload PDF documents",
     type=["pdf"],
-    key=st.session_state["pdf_uploader_key"],
     accept_multiple_files=True,
-    on_change=toast_upload_success,
-    help=(
-        "You can upload multiple PDF files at once. "
-        "The documents will be parsed and indexed."
-    ),
+    key=st.session_state.pdf_uploader_key,
+    help="Upload one or more PDF documents for parsing.",
 )
 
-# Save uploaded documents to a temporary directory
 if uploaded_documents:
-    temp_dir_pdf.mkdir(parents=True, exist_ok=True)
-    for doc in uploaded_documents:
-        file_path = temp_dir_pdf / doc.name
-        with open(file_path, "wb") as f:
-            f.write(doc.getbuffer())
-    # Clear the file_uploader after processing
-    st.session_state["pdf_uploader_key"] = str(uuid4())
+    PDF_DIR.mkdir(parents=True, exist_ok=True)
+    for uploaded in uploaded_documents:
+        with (PDF_DIR / Path(uploaded.name).name).open("wb") as target:
+            target.write(uploaded.getbuffer())
+    st.session_state.pdf_uploader_key = str(uuid4())
     st.rerun()
 
-documents = os.listdir(temp_dir_pdf) if temp_dir_pdf.exists() else []
-
-
-process_single_file = st.selectbox(
+pdf_files = sorted(PDF_DIR.glob("*.pdf")) if PDF_DIR.exists() else []
+selected_pdf = st.selectbox(
     "Select a document to process",
-    options=["Select a document"] + documents,
-    key="process_single_file",
-    help="Choose a document. Dont change this if you want to process all documents.",
+    ["All documents"] + [path.name for path in pdf_files],
 )
+parse_button = st.button("Process PDFs", disabled=not pdf_files)
 
-if process_single_file and process_single_file != "Select a document":
-    documents = [process_single_file]  # Reset documents to the selected one
-
-process_button = st.button(
-    "Process All Documents",
-    key="process_button",
-    help="Click to parse and index the uploaded documents.",
-    disabled=not documents,  # Disable if no documents are uploaded
-)
-
-if process_button:
-    if not documents:
-        st.error("No documents to process. Please upload PDF files first.")
+if parse_button:
+    targets = pdf_files if selected_pdf == "All documents" else [PDF_DIR / selected_pdf]
+    JSON_DIR.mkdir(parents=True, exist_ok=True)
+    progress = st.progress(0, text="Parsing documents...")
+    errors = []
+    for position, pdf_path in enumerate(targets, start=1):
+        try:
+            parser = DocumentParser(
+                pdf_path=pdf_path,
+                chunk_strategy=st.session_state.chunk_strategy,
+                embedding_model=st.session_state.embedding_model,
+            )
+            parsed = parser.parse_pdf()
+            parser.to_json(parsed)
+        except Exception as exc:
+            logger.exception("Failed to parse %s", pdf_path.name)
+            errors.append(f"{pdf_path.name}: {exc}")
+        progress.progress(position / len(targets), text=f"Processed {pdf_path.name}")
+    if errors:
+        st.error("Some documents could not be parsed: " + "; ".join(errors))
     else:
-        with st.status("Processing documents..."):
-            st.spinner("Parsing and indexing documents...")
-            progress_docs = st.progress(0, "Processing documents...")
+        st.success(f"Parsed {len(targets)} PDF document(s).")
 
-            for counter in range(len(documents)):
-                doc_name = documents[counter]
-                doc_path = temp_dir_pdf / doc_name
-                parser = DocumentParser(
-                    pdf_path=doc_path,
-                    chunk_strategy=st.session_state.chunk_strategy,
-                    embedding_model=st.session_state.embedding_model,
-                )
-
-                try:
-                    progress_docs.progress(
-                        counter / len(documents),
-                        f"{counter}/{len(documents)}: Processing {doc_name}...",
-                    )
-                    parsed_document = parser.parse_pdf()
-                    parser.to_json(parsed_document)
-
-                except Exception as e:
-                    logging.error(f"Error processing {doc_name}: {e}")
-                    st.error(f"Failed to process {doc_name}. Check logs for details.")
-            progress_docs.progress(1.0, "All documents processed successfully!")
-
-st.subheader("Preview Parsed Documents")
-result_documents = os.listdir(temp_dir_json) if temp_dir_json.exists() else []
-
-
-def process_json_to_dataframe(json_file):
-    """
-    Process a JSON file and return its content as a DataFrame.
-    """
-    try:
-        with open(json_file, "r") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, FileNotFoundError) as e:
-        logger.error(f"Error loading JSON {json_file}: {e}")
-        return pd.DataFrame()
-    pages = data.get("content", [])
-
-    # Create a DataFrame for metadata
-    metadata_keys = ["document_id", "document_name", "parse_time", "total_pages"]
-    df_temp = pd.DataFrame([{key: data[key] for key in metadata_keys}])
-
-    df_content = pd.DataFrame(pages)
-    # Repeat metadata for each page
-    df_temp = pd.concat([df_temp] * len(df_content), ignore_index=True)
-
-    return pd.concat([df_temp, df_content], axis=1)
-
-
-result = st.selectbox(
-    "Select a document to preview",
-    options=result_documents,
-    help="Choose a document to view its parsed content.",
-)
-
-if result_documents:
-    st.write("Parsed documents:")
-    if result:
-        doc_path = temp_dir_json / result
-        df = process_json_to_dataframe(doc_path)
-        st.dataframe(df, use_container_width=True)
-
-    embedding = st.button(
-        "Generate Embeddings",
-        key="generate_embeddings",
-        help="Click to generate embeddings for the selected document.",
-        disabled=not result,  # Enable if a document is selected
+st.subheader("Parsed documents")
+json_files = sorted(JSON_DIR.glob("*.json")) if JSON_DIR.exists() else []
+if not json_files:
+    st.info("Process a PDF before building the vector index.")
+else:
+    selected_json = st.selectbox(
+        "Preview parsed document", [path.name for path in json_files]
     )
+    try:
+        _, preview = read_parsed_document(JSON_DIR / selected_json)
+        st.dataframe(preview)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        st.error(f"Could not load parsed document: {exc}")
 
-    if embedding:
-        if df.empty:
-            st.error("No data available to generate embeddings.")
+    st.info(
+        "Rebuild creates a new index from every parsed JSON file. The current index "
+        "remains active unless the rebuild succeeds."
+    )
+    rebuild = st.button("Rebuild Vector Index", type="primary")
+    if rebuild:
+        settings = current_settings(st.session_state)
+        old_collection = str(settings["collection_name"])
+        suffix = uuid4().hex[:8]
+        safe_collection = re.sub(r"[^a-zA-Z0-9_]+", "_", old_collection).strip("_")
+        safe_collection = (safe_collection or "rag_faq").lower()
+        staging_name = f"{safe_collection[:190]}_rebuild_{suffix}"
+        staging_settings = {**settings, "collection_name": staging_name}
+        model_name = str(settings["embedding_model"]).strip()
+        if not model_name:
+            st.error("Set a Hugging Face embedding model in Settings first.")
             st.stop()
 
-        embedding_model = EmbeddingModel(model_name=st.session_state.embedding_model)
-        st.session_state["embedding_size"] = embedding_model.embedding_size
-        with st.status("Generating embeddings..."):
-            with st.spinner(f"Generating embeddings for {result}..."):
-                try:
-                    logger.info(
-                        f"Dimension of embeddings: {st.session_state['embedding_size']}"
-                    )
-                    if "embedding" in df.columns and df["embedding"].notnull().any():
-                        st.warning(
-                            (
-                                "Embeddings already exist for this document. "
-                                "Skipping generation."
-                            )
-                        )
-                        st.toast(f"Embeddings already exist for {result}.")
-                    else:
-                        texts = df["text"].tolist()
-                        embeddings = embedding_model.embed(
-                            texts=texts, prefix=st.session_state.prefix, type="document"
-                        )
-                        df["embedding"] = embeddings
+        try:
+            embedding_model = get_embedding_model(
+                model_name,
+                str(settings.get("prefix") or ""),
+            )
+            vector_size = embedding_model.embedding_size
+            if not vector_size:
+                raise ValueError(
+                    "The selected embedding model returned no vector size."
+                )
 
-                        # Save embeddings back to JSON safely
-                        try:
-                            with open(doc_path, "r") as f:
-                                data = json.load(f)
-                            for i, page in enumerate(data.get("content", [])):
-                                page["embedding"] = embeddings[i]
-                            temp_path = doc_path.with_suffix(".json.tmp")
-                            with open(temp_path, "w") as f:
-                                json.dump(data, f, indent=2)
-                            temp_path.replace(doc_path)
-                        except Exception as e:
-                            logger.error(f"Error saving embeddings to {doc_path}: {e}")
-                            st.error("Failed to save embeddings to file.")
+            progress = st.progress(0, text="Building a temporary vector index...")
+            for position, json_path in enumerate(json_files, start=1):
+                data, frame = read_parsed_document(json_path)
+                vectors = embedding_model.embed(
+                    frame["text"].fillna("").astype(str).tolist(),
+                    prefix=str(settings.get("prefix") or ""),
+                    type="document",
+                )
+                frame["embedding"] = vectors
+                frame["embedding_model"] = model_name
+                frame["vector_size"] = int(vector_size)
+                index_document_frame(frame, staging_settings, embedding_model)
 
-                    match st.session_state.vector_backend:
-                        case "elasticsearch":
-                            elastic_client = ElasticSearchClient(
-                                index=st.session_state.collection_name, verbose=True
-                            )
+                data["embedding_model"] = model_name
+                data["vector_size"] = int(vector_size)
+                for page, vector in zip(data.get("content", []), vectors):
+                    page["embedding"] = vector
+                temp_path = json_path.with_suffix(".json.tmp")
+                with temp_path.open("w", encoding="utf-8") as document_file:
+                    json.dump(data, document_file, indent=2, ensure_ascii=False)
+                os.replace(temp_path, json_path)
+                progress.progress(
+                    position / len(json_files), text=f"Indexed {json_path.name}"
+                )
 
-                            mapping = elastic_client.elastic_mapping(
-                                df, st.session_state["embedding_size"]
-                            )  # type: ignore
-
-                            elastic_client.create_index(
-                                mapping=mapping,
-                            )
-
-                            elastic_client.bulk_index(
-                                data=df,
-                                refresh=True,
-                            )
-                        case "milvus":
-                            df = df.drop(columns=["embedding"])
-                            list_document = []
-
-                            for _, row in df.iterrows():
-                                document = Document(
-                                    page_content=row["text"],
-                                    metadata={
-                                        "document_id": row["document_id"],
-                                        "document_name": row["document_name"],
-                                        "total_pages": row["total_pages"],
-                                        "page_number": row["page_number"],
-                                    },
-                                )
-                                list_document.append(document)
-
-                            milvus_client = MilvusClient(
-                                collection_name=st.session_state.collection_name,
-                                documents=list_document,
-                                embedding=st.session_state.embedding_model,
-                                connection_mode=st.session_state.connection_type,
-                            )
-                        case "qdrant":
-                            qdrant_client = QdrantClientWrapper(
-                                path=st.session_state.local_path_db
-                            )
-
-                            qdrant_client.create_collection(
-                                collection_name=st.session_state.collection_name,
-                                vector_size=st.session_state.embedding_size,
-                            )
-
-                            qdrant_client.add_document(
-                                collection_name=st.session_state.collection_name,
-                                document=df,
-                            )
-
-                except Exception as e:
-                    logging.error(f"Error generating embeddings for {result}: {e}")
-                    st.error(
-                        (
-                            f"Failed to generate embeddings for {result}. "
-                            "Check logs for details."
-                        )
-                    )
-
-        st.success(f"Embeddings generated and saved for {result}.")
-        st.dataframe(df, use_container_width=True)
+            set_metadata(staging_settings, model_name, int(vector_size))
+            active_settings = {**settings, "collection_name": staging_name}
+            save_settings(active_settings)
+            st.session_state.collection_name = staging_name
+            st.session_state["_index_rebuild_message"] = (
+                f"Indexed {len(json_files)} document(s). New active collection: "
+                f"{staging_name}. The previous index was preserved."
+            )
+            st.rerun()
+        except Exception as exc:
+            logger.exception("Vector index rebuild failed")
+            st.error(f"Index rebuild failed. The previous index remains active: {exc}")

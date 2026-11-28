@@ -1,12 +1,14 @@
 # TabRAG 🚀
 
-TabRAG (Tanya Bareng RAG) adalah aplikasi Streamlit yang memungkinkan pengguna mengunggah dokumen dan menanyakannya menggunakan pendekatan RAG (Retrieval-Augmented Generation) dengan backend Elasticsearch.
+TabRAG (Tanya Bareng RAG) adalah aplikasi Streamlit untuk mengunggah dokumen dan bertanya menggunakan pendekatan RAG (Retrieval-Augmented Generation). Chat memakai endpoint model OpenAI-compatible; vector store yang tersedia adalah Elasticsearch, Milvus, dan Qdrant.
 
 ## Fitur ✨
 
 - **Unggah Dokumen** 📄: Pengguna dapat mengunggah dokumen dalam format PDF.
 - **Query Dokumen** ❓: Pengguna dapat mengajukan pertanyaan terkait dokumen yang telah diunggah.
-- **Backend Elasticsearch** 🔎: Menggunakan Elasticsearch untuk pencarian dan pengambilan informasi dari dokumen.
+- **Backend vector store** 🔎: Mendukung Elasticsearch, Milvus, dan Qdrant.
+- **Endpoint model** 🤖: Mendukung llama.cpp dan layanan lain dengan endpoint chat OpenAI-compatible.
+- **Embedding Hugging Face** 🧠: Memuat model SentenceTransformers dari Hugging Face secara lokal.
 - **Antarmuka Streamlit** 🖥️: Menyediakan UI yang sederhana dan intuitif untuk interaksi pengguna.
 
 ## Instalasi 🛠️
@@ -17,8 +19,14 @@ Sebelum melanjutkan proses instalasi, pastikan Anda telah menginstal beberapa ap
 - **Elasticsearch**:
   - Instal Elasticsearch sesuai dengan [panduan resmi](https://www.elastic.co/guide/en/elasticsearch/reference/current/install-elasticsearch.html).
   - Pastikan Elasticsearch sudah berjalan pada `http://localhost:9200`.
-- **Ollama** 🤖:
-  - Pastikan Anda telah menginstal dan mengonfigurasi Ollama untuk model yang digunakan.
+- **LLM endpoint**:
+  - Siapkan server chat yang menyediakan API OpenAI-compatible, misalnya llama.cpp server.
+  - Untuk llama.cpp, endpoint umumnya berbentuk `http://localhost:8080/v1`.
+  - Jika endpoint memerlukan API key, set `TABRAG_API_KEY` di environment atau Streamlit secrets.
+  - Contoh `.streamlit/secrets.toml` (file ini di-ignore Git): `TABRAG_API_KEY = "your-key"`.
+- **Hugging Face**:
+  - Gunakan model ID yang kompatibel dengan SentenceTransformers, misalnya `nomic-ai/nomic-embed-text-v1.5`.
+  - Model diunduh dan dijalankan lokal pada mesin yang menjalankan TabRAG.
 
 1. Clone repositori ini:
 
@@ -42,6 +50,11 @@ Sebelum melanjutkan proses instalasi, pastikan Anda telah menginstal beberapa ap
     ```
 
 2. Buka browser dan akses `http://localhost:8501` untuk mulai menggunakan aplikasi.
+3. Di **Settings**, isi Base URL endpoint dan model yang dilayani; pilih Hugging Face model ID untuk embedding.
+4. Simpan pengaturan. Pengaturan non-rahasia disimpan di `src/data/settings.json` (folder ini di-ignore Git) dan dapat dihapus dari halaman Settings dengan **Reset Local Settings**.
+5. Proses PDF, lalu pilih **Rebuild Vector Index** untuk membuat index bagi semua dokumen hasil parsing. Index baru dibangun terpisah dan menggantikan index aktif hanya jika proses berhasil.
+
+Jika model embedding diganti atau index berasal dari versi lama tanpa metadata, lakukan rebuild sebelum chat. Index lama tetap disimpan dan tidak dihapus otomatis.
 
 ## Kontribusi 🤝
 

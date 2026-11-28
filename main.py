@@ -1,4 +1,11 @@
 import streamlit as st
+from src.utils.settings_store import initialize_session_state
+
+st.set_page_config(
+    page_title="TabRAG - Tanya Bareng RAG",
+    page_icon=":question:",
+)
+initialize_session_state(st.session_state)
 
 if "embedding_model" not in st.session_state:
     st.session_state.embedding_model = None
@@ -9,18 +16,13 @@ if "temperature" not in st.session_state:
 if "prefix" not in st.session_state:
     st.session_state.prefix = None
 
-st.set_page_config(
-    page_title="TabRAG - Tanya Bareng RAG",
-    page_icon=":question:",
-)
-
 
 def main():
     st.title("TabRAG - Tanya Bareng RAG")
     st.markdown(
         """
-        This is a simple TabRAG - Tanya Bareng RAG application built with Streamlit, 
-        LangChain, and Ollama.
+        This is a simple TabRAG - Tanya Bareng RAG application built with Streamlit
+        and LangChain. Connect its chat to any OpenAI-compatible model endpoint.
         You can upload PDF documents, chat with the knowledge base, and view the 
         knowledge dashboard.
         - **Knowledge Dashboard**: View and manage your knowledge base.

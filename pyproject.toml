@@ -10,7 +10,7 @@ dependencies = [
     "elasticsearch>=9.0.2",
     "langchain>=0.3.26",
     "langchain-milvus>=0.2.1",
-    "langchain-ollama>=0.3.3",
+    "openai>=3.57.0",
     "pymilvus>=2.6.0",
     "python-dotenv>=1.1.1",
     "qdrant-client>=1.15.1",
@@ -38,6 +38,9 @@ target-version = ["py310", "py311", "py312", "py313"]
 [tool.ruff]
 line-length = 88
 lint.select = ["E", "F"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
 
 [tool.semantic_release]
 version_toml = ["pyproject.toml:project.version"]

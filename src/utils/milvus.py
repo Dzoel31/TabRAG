@@ -1,6 +1,6 @@
 from langchain_milvus import Milvus
 from langchain_core.embeddings import Embeddings
-from langchain.schema import Document
+from langchain_core.documents import Document
 from pathlib import Path
 import logging
 
@@ -26,12 +26,13 @@ class MilvusClient:
         self,
         collection_name: str = "rag_faq",
         documents: list[Document] | None = None,
+        vectors: list[list[float]] | None = None,
         embedding: Embeddings | None = None,
         connection_mode: str = "local",
         uri: str | None = "src/data/milvus/vector_store.db",
         host: str = "127.0.0.1",
         port: str | int = "19530",
-        drop_old: bool = True,
+        drop_old: bool = False,
     ):
         self.collection_name = collection_name
         self.connection_mode = connection_mode
@@ -39,6 +40,7 @@ class MilvusClient:
         self.host = host
         self.port = str(port)
         self.documents = documents or []
+        self.vectors = vectors or []
 
         if embedding is None:
             raise ValueError("An Embeddings instance must be provided for MilvusClient")
@@ -54,17 +56,36 @@ class MilvusClient:
             connection_args = {"host": self.host, "port": self.port}
 
         try:
-            self.client = Milvus.from_documents(
-                documents=self.documents,
-                embedding=embedding,
-                collection_name=collection_name,
-                connection_args=connection_args,
-                index_params={"metric_type": "COSINE", "index_type": "FLAT"},
-                drop_old=drop_old,
-            )
+            common = {
+                "embedding_function": embedding,
+                "collection_name": collection_name,
+                "connection_args": connection_args,
+                "index_params": {"metric_type": "COSINE", "index_type": "FLAT"},
+            }
+            if self.documents and self.vectors:
+                self.client = Milvus(**common)
+                self.client.add_embeddings(
+                    texts=[document.page_content for document in self.documents],
+                    embeddings=self.vectors,
+                    metadatas=[document.metadata for document in self.documents],
+                )
+            elif self.documents:
+                self.client = Milvus.from_documents(
+                    documents=self.documents,
+                    embedding=embedding,
+                    collection_name=collection_name,
+                    connection_args=connection_args,
+                    index_params=common["index_params"],
+                    drop_old=drop_old,
+                )
+            else:
+                self.client = Milvus(**common)
         except Exception as e:
             logger.error(f"Error initializing Milvus client: {e}")
             raise
 
     def retriever(self, top_k: int):
         return self.client.as_retriever(search_kwargs={"k": top_k})
+
+    def search_by_vector(self, query_vector: list[float], top_k: int):
+        return self.client.similarity_search_by_vector(query_vector, k=top_k)

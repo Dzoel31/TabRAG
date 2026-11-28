@@ -292,3 +292,5 @@ if submitted:
 
     if not has_error:
         st.toast("Settings saved successfully!", icon=":material/done_outline:")
+    else:
+        st.error("Please fix the errors above.")

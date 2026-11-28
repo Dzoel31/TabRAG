@@ -14,8 +14,9 @@ from src.utils.qdrant import QdrantClientWrapper
 
 from langchain.schema import Document
 
-temp_dir_pdf = Path("src/data/pdf")
-temp_dir_json = Path("src/data/json")
+BASE_DIR = Path(__file__).parent.parent.parent
+temp_dir_pdf = BASE_DIR / "src" / "data" / "pdf"
+temp_dir_json = BASE_DIR / "src" / "data" / "json"
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -119,8 +120,12 @@ def process_json_to_dataframe(json_file):
     """
     Process a JSON file and return its content as a DataFrame.
     """
-    with open(json_file, "r") as f:
-        data = json.load(f)
+    try:
+        with open(json_file, "r") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, FileNotFoundError) as e:
+        logger.error(f"Error loading JSON {json_file}: {e}")
+        return pd.DataFrame()
     pages = data.get("content", [])
 
     # Create a DataFrame for metadata
@@ -155,8 +160,10 @@ if result_documents:
     )
 
     if embedding:
-        doc_path = temp_dir_json / result
-        df = process_json_to_dataframe(doc_path)
+        if df.empty:
+            st.error("No data available to generate embeddings.")
+            st.stop()
+
         embedding_model = EmbeddingModel(model_name=st.session_state.embedding_model)
         st.session_state["embedding_size"] = embedding_model.embedding_size
         with st.status("Generating embeddings..."):
@@ -180,13 +187,19 @@ if result_documents:
                         )
                         df["embedding"] = embeddings
 
-                        # Save embeddings back to JSON
-                        with open(doc_path, "r") as f:
-                            data = json.load(f)
-                        for i, page in enumerate(data.get("content", [])):
-                            page["embedding"] = embeddings[i]
-                        with open(doc_path, "w") as f:
-                            json.dump(data, f, indent=2)
+                        # Save embeddings back to JSON safely
+                        try:
+                            with open(doc_path, "r") as f:
+                                data = json.load(f)
+                            for i, page in enumerate(data.get("content", [])):
+                                page["embedding"] = embeddings[i]
+                            temp_path = doc_path.with_suffix(".json.tmp")
+                            with open(temp_path, "w") as f:
+                                json.dump(data, f, indent=2)
+                            temp_path.replace(doc_path)
+                        except Exception as e:
+                            logger.error(f"Error saving embeddings to {doc_path}: {e}")
+                            st.error("Failed to save embeddings to file.")
 
                     match st.session_state.vector_backend:
                         case "elasticsearch":

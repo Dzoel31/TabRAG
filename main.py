@@ -33,12 +33,6 @@ def main():
     )
 
 
-def config():
-    st.dialog("Configuration")
-
-    def menu_config(): ...
-
-
 # Example navigation using st.navigation and st.Page
 pg = st.navigation(
     [

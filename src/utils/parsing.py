@@ -238,7 +238,7 @@ def main():
     result = DocumentParser(
         pdf_path,
         chunk_strategy="hybrid",
-        embedding_model="nomic-ai/nomic-embed-text-v1.5",
+        embedding_model="google/embeddinggemma-2",
     )
     parsed_document = result.parse_pdf()
     end = time.time()

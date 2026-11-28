@@ -4,6 +4,7 @@ from threading import Thread
 
 import pytest
 
+import src.utils.llm as llm
 from src.utils.llm import (
     check_connection,
     create_chat_client,
@@ -102,6 +103,7 @@ def test_openai_compatible_stream_returns_incremental_chunks(endpoint):
 
 
 def test_api_key_is_optional_and_environment_key_takes_precedence(monkeypatch):
+    monkeypatch.setattr(llm, "load_dotenv", lambda override=False: None)
     monkeypatch.delenv("TABRAG_API_KEY", raising=False)
     assert resolve_api_key(secrets={}) == "not-needed"
     monkeypatch.setenv("TABRAG_API_KEY", "environment-secret")

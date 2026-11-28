@@ -3,6 +3,8 @@ from typing import Any, List, Optional
 import logging
 import streamlit as st
 
+from src.utils.settings_store import DEFAULT_EMBEDDING_MODEL
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -27,14 +29,16 @@ class EmbeddingModel(Embeddings):
         device: Optional[str] = None,
         default_prompt: str = "retrieval",
         prefix: Optional[str] = None,
+        load_audio_config: bool = False,
+        load_vision_config: bool = False,
     ):
         """
-        Initializes the embedding model with an English-focused model and prompts.
+        Initializes a SentenceTransformers embedding model.
 
         Args:
             model_name (str): The name of the SentenceTransformer model to use.
         """
-        self.model_name = model_name if model_name else "nomic-ai/nomic-embed-text-v1.5"
+        self.model_name = model_name if model_name else DEFAULT_EMBEDDING_MODEL
         self.prompt = {
             "classification": "Classify the following text: ",
             "retrieval": "Retrieve semantically similar text: ",
@@ -43,19 +47,29 @@ class EmbeddingModel(Embeddings):
         self.device = device or default_device()
         self.default_prompt = default_prompt
         self.prefix = prefix
+        self.load_audio_config = load_audio_config
+        self.load_vision_config = load_vision_config
         logger.info(
             (
                 f"Initializing SentenceTransformer with model '{self.model_name}' "
                 f"on device '{self.device}'"
             )
         )
-        self.model = load_sentence_transformer(
-            self.model_name,
-            device=self.device,
-            prompts=self.prompt,
-            default_prompt_name=self.default_prompt,
-            trust_remote_code=True,
-        )
+        model_kwargs = {
+            "device": self.device,
+            "trust_remote_code": True,
+        }
+        if self.model_name == DEFAULT_EMBEDDING_MODEL:
+            config_kwargs = {}
+            if not load_audio_config:
+                config_kwargs["audio_config"] = None
+            if not load_vision_config:
+                config_kwargs["vision_config"] = None
+            model_kwargs["config_kwargs"] = config_kwargs
+        else:
+            model_kwargs["prompts"] = self.prompt
+            model_kwargs["default_prompt_name"] = self.default_prompt
+        self.model = load_sentence_transformer(self.model_name, **model_kwargs)
 
     def embed(
         self,
@@ -84,9 +98,17 @@ class EmbeddingModel(Embeddings):
             elif type == "query" and len(prefixes) > 1:
                 texts = [f"{prefixes[1]}: {text}" for text in texts]
 
-        return self.model.encode(
-            texts, convert_to_tensor=False, show_progress_bar=True
-        ).tolist()
+        encode_kwargs = {"convert_to_tensor": False, "show_progress_bar": True}
+        if not prefixes and self.model_name == DEFAULT_EMBEDDING_MODEL:
+            if type == "query":
+                embeddings = self.model.encode_query(texts, **encode_kwargs)
+            elif type == "document":
+                embeddings = self.model.encode_document(texts, **encode_kwargs)
+            else:
+                embeddings = self.model.encode(texts, **encode_kwargs)
+        else:
+            embeddings = self.model.encode(texts, **encode_kwargs)
+        return embeddings.tolist()
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return self.embed(texts, prefix=self.prefix, type="document")
@@ -106,8 +128,18 @@ class EmbeddingModel(Embeddings):
 
 
 @st.cache_resource
-def get_embedding_model(model_name: str, prefix: str = "") -> EmbeddingModel:
-    return EmbeddingModel(model_name=model_name, prefix=prefix)
+def get_embedding_model(
+    model_name: str,
+    prefix: str = "",
+    load_audio_config: bool = False,
+    load_vision_config: bool = False,
+) -> EmbeddingModel:
+    return EmbeddingModel(
+        model_name=model_name,
+        prefix=prefix,
+        load_audio_config=load_audio_config,
+        load_vision_config=load_vision_config,
+    )
 
 
 def main():

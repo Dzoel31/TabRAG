@@ -3,8 +3,15 @@ from typing import Optional, Dict
 from contextlib import suppress
 import threading
 from qdrant_client import QdrantClient
-from qdrant_client.http.models import Distance, VectorParams, PointStruct
-from pandas import DataFrame
+from qdrant_client.http.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
+from pandas import DataFrame, isna
 
 from uuid import NAMESPACE_URL, uuid5
 
@@ -13,6 +20,15 @@ logger = logging.getLogger(__name__)
 
 # Serialize access to embedded storage in-process
 _lock = threading.Lock()
+
+
+def _point_id(
+    document_id: str, page_number: object, chunk_number: object = None
+) -> str:
+    identity = f"{document_id}:{page_number}"
+    if chunk_number is not None and not isna(chunk_number):
+        identity += f":{chunk_number}"
+    return str(uuid5(NAMESPACE_URL, identity))
 
 
 class QdrantClientWrapper:
@@ -76,6 +92,63 @@ class QdrantClientWrapper:
                 with suppress(Exception):
                     client.close()
 
+    def list_documents(self, collection_name: str) -> list[dict[str, str]]:
+        documents: dict[str, str] = {}
+        next_page = None
+        with _lock:
+            client = self._make_client()
+            try:
+                if not client.collection_exists(collection_name):
+                    return []
+                while True:
+                    points, next_page = client.scroll(
+                        collection_name=collection_name,
+                        limit=256,
+                        offset=next_page,
+                        with_payload=["document_id", "document_name"],
+                        with_vectors=False,
+                    )
+                    for point in points:
+                        payload = point.payload or {}
+                        document_id = payload.get("document_id")
+                        if document_id:
+                            documents[str(document_id)] = str(
+                                payload.get("document_name") or document_id
+                            )
+                    if next_page is None:
+                        break
+            finally:
+                with suppress(Exception):
+                    client.close()
+
+        return [
+            {"document_id": document_id, "document_name": document_name}
+            for document_id, document_name in sorted(
+                documents.items(), key=lambda item: item[1].casefold()
+            )
+        ]
+
+    def delete_document(self, collection_name: str, document_id: str) -> None:
+        with _lock:
+            client = self._make_client()
+            try:
+                if client.collection_exists(collection_name):
+                    client.delete(
+                        collection_name=collection_name,
+                        points_selector=Filter(
+                            must=[
+                                FieldCondition(
+                                    key="document_id",
+                                    match=MatchValue(value=document_id),
+                                )
+                            ]
+                        ),
+                        wait=True,
+                    )
+            finally:
+                with suppress(Exception):
+                    client.close()
+
     def add_document(self, collection_name: str, document: Dict | DataFrame):
         docs = []
         if isinstance(document, DataFrame):
@@ -94,33 +167,35 @@ class QdrantClientWrapper:
                     payload["chunk_number"] = row["chunk_number"]
                 docs.append(
                     PointStruct(
-                        id=str(
-                            uuid5(
-                                NAMESPACE_URL,
-                                f"{row['document_id']}:{row['page_number']}",
-                            )
+                        id=_point_id(
+                            str(row["document_id"]),
+                            row["page_number"],
+                            row.get("chunk_number"),
                         ),
                         vector=row["embedding"],
                         payload=payload,
                     )
                 )
         else:
+            chunk_number = document.get("chunk_number")
+            payload = {
+                "text": document["text"],
+                "document_id": document["document_id"],
+                "document_name": document["document_name"],
+                "total_pages": document["total_pages"],
+                "page_number": document["page_number"],
+            }
+            if chunk_number is not None and not isna(chunk_number):
+                payload["chunk_number"] = chunk_number
             docs.append(
                 PointStruct(
-                    id=str(
-                        uuid5(
-                            NAMESPACE_URL,
-                            f"{document['document_id']}:{document['page_number']}",
-                        )
+                    id=_point_id(
+                        str(document["document_id"]),
+                        document["page_number"],
+                        chunk_number,
                     ),
                     vector=document["embedding"],
-                    payload={
-                        "text": document["text"],
-                        "document_id": document["document_id"],
-                        "document_name": document["document_name"],
-                        "total_pages": document["total_pages"],
-                        "page_number": document["page_number"],
-                    },
+                    payload=payload,
                 )
             )
 

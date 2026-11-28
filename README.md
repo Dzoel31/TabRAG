@@ -25,7 +25,8 @@ Sebelum melanjutkan proses instalasi, pastikan Anda telah menginstal beberapa ap
   - Jika endpoint memerlukan API key, set `TABRAG_API_KEY` di environment atau Streamlit secrets.
   - Contoh `.streamlit/secrets.toml` (file ini di-ignore Git): `TABRAG_API_KEY = "your-key"`.
 - **Hugging Face**:
-  - Gunakan model ID yang kompatibel dengan SentenceTransformers, misalnya `nomic-ai/nomic-embed-text-v1.5`.
+  - Model default adalah `google/embeddinggemma-2`; model ini mendukung embedding teks, gambar, audio, dan video.
+  - Di halaman **Settings**, opsi `audio_config` dan `vision_config` dapat diaktifkan hanya jika modalitas tersebut dibutuhkan. Biarkan keduanya tidak dicentang untuk pemuatan teks saja.
   - Model diunduh dan dijalankan lokal pada mesin yang menjalankan TabRAG.
 
 1. Clone repositori ini:
@@ -53,6 +54,7 @@ Sebelum melanjutkan proses instalasi, pastikan Anda telah menginstal beberapa ap
 3. Di **Settings**, isi Base URL endpoint dan model yang dilayani; pilih Hugging Face model ID untuk embedding.
 4. Simpan pengaturan. Pengaturan non-rahasia disimpan di `src/data/settings.json` (folder ini di-ignore Git) dan dapat dihapus dari halaman Settings dengan **Reset Local Settings**.
 5. Proses PDF, lalu pilih **Rebuild Vector Index** untuk membuat index bagi semua dokumen hasil parsing. Index baru dibangun terpisah dan menggantikan index aktif hanya jika proses berhasil.
+6. Di **Knowledge Dashboard**, hapus file PDF, hasil parsing, atau dokumen dari vector store aktif melalui bagian pengelolaan data.
 
 Jika model embedding diganti atau index berasal dari versi lama tanpa metadata, lakukan rebuild sebelum chat. Index lama tetap disimpan dan tidak dihapus otomatis.
 

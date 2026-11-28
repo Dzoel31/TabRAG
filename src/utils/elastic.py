@@ -353,6 +353,44 @@ class ElasticSearchClient:
             if self.verbose:
                 logger.warning(f"⚠️ Index '{index}' does not exist.")
 
+    def list_documents(self, index: Optional[str] = None) -> list[dict[str, str]]:
+        if not index:
+            index = self.index
+        if not self.client.indices.exists(index=index):
+            return []
+
+        query = {
+            "query": {"match_all": {}},
+            "_source": ["document_id", "document_name"],
+        }
+        documents: dict[str, str] = {}
+        for hit in helpers.scan(self.client, index=index, query=query):
+            source = hit.get("_source", {})
+            document_id = source.get("document_id")
+            if document_id:
+                documents[str(document_id)] = str(
+                    source.get("document_name") or document_id
+                )
+        return [
+            {"document_id": document_id, "document_name": document_name}
+            for document_id, document_name in sorted(
+                documents.items(), key=lambda item: item[1].casefold()
+            )
+        ]
+
+    def delete_document(self, document_id: str, index: Optional[str] = None) -> int:
+        if not index:
+            index = self.index
+        if not self.client.indices.exists(index=index):
+            return 0
+
+        response = self.client.delete_by_query(
+            index=index,
+            query={"match_phrase": {"document_id": document_id}},
+            refresh=True,
+        )
+        return int(response.get("deleted", 0))
+
     def get_index_info(self, index: Optional[str] = None):
         """
         Get information about an index in Elasticsearch.

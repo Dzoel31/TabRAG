@@ -1,6 +1,7 @@
 import streamlit as st
 from src.utils.llm import check_connection
 from src.utils.settings_store import (
+    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_SETTINGS,
     current_settings,
     initialize_session_state,
@@ -33,10 +34,25 @@ col1, col2 = st.columns(2)
 with col1:
     st.session_state.embedding_model = st.text_input(
         "Embedding Model",
-        value=st.session_state.embedding_model
-        or "nomic-ai/nomic-embed-text-v1.5",  # Default value
-        placeholder="e.g. nomic-ai/nomic-embed-text-v1.5",
+        value=st.session_state.embedding_model or DEFAULT_EMBEDDING_MODEL,
+        placeholder="e.g. google/embeddinggemma-2",
     )
+    if st.session_state.embedding_model.strip() == DEFAULT_EMBEDDING_MODEL:
+        st.caption(
+            "Optional encoders add memory use. Leave them unchecked for text-only RAG."
+        )
+        st.session_state.load_audio_config = st.checkbox(
+            "Load audio_config",
+            value=bool(st.session_state.load_audio_config),
+            help="Enable audio and video embeddings; adds the audio encoder to memory.",
+        )
+        st.session_state.load_vision_config = st.checkbox(
+            "Load vision_config",
+            value=bool(st.session_state.load_vision_config),
+            help=(
+                "Enable image and video embeddings; adds the vision encoder to memory."
+            ),
+        )
     st.session_state.prefix = st.text_input(
         "Prefix",
         value=st.session_state.prefix or "",

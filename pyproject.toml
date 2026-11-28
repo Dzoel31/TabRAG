@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "docling>=2.39.0",
+    "easyocr>=1.7.2",
     "einops>=0.8.1",
     "elasticsearch>=9.0.2",
     "langchain>=0.3.26",
@@ -15,7 +16,7 @@ dependencies = [
     "python-dotenv>=1.1.1",
     "qdrant-client>=1.15.1",
     "ruff>=0.12.5",
-    "sentence-transformers>=4.1.0",
+    "sentence-transformers>=6.1.0",
     "streamlit>=1.46.1",
 ]
 

@@ -20,9 +20,23 @@ st.set_page_config(page_title="Chat with Knowledge Base", page_icon="💬")
 initialize_session_state(st.session_state)
 st.title("Chat with Knowledge Base")
 
+
+def render_retrieved_contexts(contexts: list[str]) -> None:
+    with st.expander(f"Retrieved contexts ({len(contexts)})"):
+        if not contexts:
+            st.info("No documents were retrieved for this question.")
+            return
+
+        for index, context in enumerate(contexts, start=1):
+            st.markdown(f"**Context {index}**")
+            st.text(context)
+
+
 for message in st.session_state.get("message_history", []):
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
+        if message["role"] == "assistant" and "retrieved_contexts" in message:
+            render_retrieved_contexts(message["retrieved_contexts"])
 
 
 def retrieve_context(
@@ -105,6 +119,8 @@ if question:
         embedding_model = get_embedding_model(
             str(settings["embedding_model"]),
             str(settings.get("prefix") or ""),
+            load_audio_config=bool(settings.get("load_audio_config", False)),
+            load_vision_config=bool(settings.get("load_vision_config", False)),
         )
         vector_size = embedding_model.embedding_size
         if vector_size is None:
@@ -135,8 +151,13 @@ if question:
                         continue
                     response_text += chunk.choices[0].delta.content or ""
                     response_area.markdown(response_text)
+            render_retrieved_contexts(contexts)
         st.session_state.message_history.append(
-            {"role": "assistant", "content": response_text}
+            {
+                "role": "assistant",
+                "content": response_text,
+                "retrieved_contexts": contexts,
+            }
         )
     except Exception as exc:
         logger.exception("Chat request failed")

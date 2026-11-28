@@ -3,9 +3,22 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.documents import Document
 from pathlib import Path
 import logging
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def milvus_document_id(document: Document, position: int) -> str:
+    metadata = document.metadata or {}
+    document_id = metadata.get("document_id")
+    page_number = metadata.get("page_number")
+    chunk_number = metadata.get("chunk_number")
+    if document_id is None or page_number is None:
+        return str(uuid4())
+
+    chunk_key = position if chunk_number is None else chunk_number
+    return str(uuid5(NAMESPACE_URL, f"{document_id}:{page_number}:{chunk_key}"))
 
 
 class MilvusClient:
@@ -41,8 +54,12 @@ class MilvusClient:
         self.port = str(port)
         self.documents = documents or []
         self.vectors = vectors or []
+        self.ids = [
+            milvus_document_id(document, position)
+            for position, document in enumerate(self.documents)
+        ]
 
-        if embedding is None:
+        if embedding is None and (self.documents or self.vectors):
             raise ValueError("An Embeddings instance must be provided for MilvusClient")
 
         # Ensure local directory exists if using file-based store
@@ -68,6 +85,7 @@ class MilvusClient:
                     texts=[document.page_content for document in self.documents],
                     embeddings=self.vectors,
                     metadatas=[document.metadata for document in self.documents],
+                    ids=self.ids,
                 )
             elif self.documents:
                 self.client = Milvus.from_documents(
@@ -76,6 +94,7 @@ class MilvusClient:
                     collection_name=collection_name,
                     connection_args=connection_args,
                     index_params=common["index_params"],
+                    ids=self.ids,
                     drop_old=drop_old,
                 )
             else:
@@ -89,3 +108,34 @@ class MilvusClient:
 
     def search_by_vector(self, query_vector: list[float], top_k: int):
         return self.client.similarity_search_by_vector(query_vector, k=top_k)
+
+    def list_documents(self) -> list[dict[str, str]]:
+        documents: dict[str, str] = {}
+        iterator = self.client.client.query_iterator(
+            collection_name=self.collection_name,
+            batch_size=1000,
+            filter="",
+            output_fields=["document_id", "document_name"],
+        )
+        try:
+            while rows := iterator.next():
+                for row in rows:
+                    document_id = row.get("document_id")
+                    if document_id:
+                        documents[str(document_id)] = str(
+                            row.get("document_name") or document_id
+                        )
+        finally:
+            iterator.close()
+        return [
+            {"document_id": document_id, "document_name": document_name}
+            for document_id, document_name in sorted(
+                documents.items(), key=lambda item: item[1].casefold()
+            )
+        ]
+
+    def delete_document(self, document_id: str) -> None:
+        escaped_id = document_id.replace("\\", "\\\\").replace('"', '\\"')
+        deleted = self.client.delete(expr=f'document_id == "{escaped_id}"')
+        if not deleted:
+            raise RuntimeError(f"Milvus did not delete document {document_id}.")

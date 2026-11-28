@@ -9,9 +9,13 @@ from typing import MutableMapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = PROJECT_ROOT / "src" / "data" / "settings.json"
+DEFAULT_EMBEDDING_MODEL = "google/embeddinggemma-2"
+LEGACY_DEFAULT_EMBEDDING_MODEL = "nomic-ai/nomic-embed-text-v1.5"
 
 DEFAULT_SETTINGS: dict[str, object] = {
-    "embedding_model": "nomic-ai/nomic-embed-text-v1.5",
+    "embedding_model": DEFAULT_EMBEDDING_MODEL,
+    "load_audio_config": False,
+    "load_vision_config": False,
     "llm_base_url": "http://localhost:8080/v1",
     "llm_model": "",
     "temperature": 0.0,
@@ -41,7 +45,10 @@ def load_settings() -> dict[str, object]:
         stored = json.load(settings_file)
     if not isinstance(stored, dict):
         raise ValueError("Local settings must contain a JSON object.")
-    return {key: value for key, value in stored.items() if key in DEFAULT_SETTINGS}
+    settings = {key: value for key, value in stored.items() if key in DEFAULT_SETTINGS}
+    if settings.get("embedding_model") == LEGACY_DEFAULT_EMBEDDING_MODEL:
+        settings["embedding_model"] = DEFAULT_EMBEDDING_MODEL
+    return settings
 
 
 def save_settings(settings: dict[str, object]) -> None:

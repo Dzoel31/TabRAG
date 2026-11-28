@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.3.0 (2026-11-28)
+
+### Features
+
+- Improve retrieval indexing and knowledge controls
+  ([`0c872ab`](https://github.com/Dzoel31/TabRAG/commit/0c872abf12dbfcf0d70bbd8992a7c51ea019f448))
+
+
 ## v1.2.0 (2026-11-28)
 
 ### Features
